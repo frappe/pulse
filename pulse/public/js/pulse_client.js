@@ -148,6 +148,8 @@ export class PulseClient {
 		this.anonIdPromise = fetch(`${this.host}${ANON_ID_PATH}`, {
 			method: "POST",
 			credentials: "omit",
+			// the Referer would name the site these events came from
+			referrerPolicy: "no-referrer",
 			body: body,
 		})
 			.then((r) => (r.ok ? r.json() : null))
@@ -202,6 +204,7 @@ export class PulseClient {
 		return fetch(`${this.host}${INGEST_PATH}`, {
 			method: "POST",
 			credentials: "omit",
+			referrerPolicy: "no-referrer",
 			keepalive: true,
 			body: body,
 		}).then((r) => {
