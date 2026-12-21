@@ -217,17 +217,23 @@ class IntegrationTestCallerPrivacy(IntegrationTestCase):
 		self.assertNotIn("203.0.113.7", logged)
 		self.assertNotIn(self.SITE, logged)
 
-	def test_the_request_monitor_does_not_keep_the_ip(self):
+	def test_the_request_monitor_keeps_no_ip_for_pulse_endpoints(self):
 		self.addCleanup(delattr, frappe.local, "monitor")
-		set_request(method="POST", path="/")
+		set_request(method="POST", path="/api/method/pulse.api.identify")
 		frappe.local.request_ip = "203.0.113.7"
 		with patch.dict(frappe.conf, {"monitor": 1}):
 			start_monitor()
 		self.assertEqual(frappe.local.monitor.data.request.ip, "203.0.113.7")
 
-		self._send("203.0.113.7")
+		for hook in frappe.get_hooks("before_request", app_name="pulse"):
+			frappe.call(hook)
 
 		self.assertNotIn("203.0.113.7", str(frappe.local.monitor.data))
+
+	def test_the_limit_key_is_not_left_on_the_request(self):
+		self._send("203.0.113.7")
+
+		self.assertNotIn("rate_limit_key", frappe.local.form_dict)
 
 	def test_each_caller_of_a_site_has_its_own_limit_without_storing_its_ip(self):
 		self._send("203.0.113.7")
