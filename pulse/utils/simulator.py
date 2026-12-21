@@ -4,7 +4,9 @@ import time
 import frappe
 from frappe.core.doctype.server_script.server_script import execute_api_server_script
 from frappe.utils.scheduler import get_scheduler_tick
-from frappe.utils.telemetry.pulse.client import capture, send_queued_events
+from frappe.utils.telemetry.pulse.client import send_queued_events
+from frappe.utils.telemetry.pulse.queue import EventQueue
+from frappe.utils.telemetry.pulse.utils import utc_iso
 
 # Base company names
 COMPANY_NAMES = [
@@ -162,6 +164,19 @@ FEATURES = [
 ]
 
 
+def queue_event(event_name, site, app, properties=None, interval=None):
+	"""Queue an event for a made-up site: the framework's `capture` only sends this site's ID."""
+	event = {
+		"event_name": event_name,
+		"captured_at": utc_iso(),
+		"app": app,
+		"site": site,
+		"user": "Administrator",
+		"properties": properties or {},
+	}
+	EventQueue().add(event, interval=interval)
+
+
 class SimplePulseSimulator:
 	def __init__(self, config=None):
 		self.config = frappe._dict(config or {})
@@ -171,10 +186,10 @@ class SimplePulseSimulator:
 		site = random.choice(SITE_LIST)
 		app = random.choice(FRAPPE_APPS)
 
-		capture(
-			event_name="app_heartbeat",
-			site=site,
-			app=app,
+		queue_event(
+			"app_heartbeat",
+			site,
+			app,
 			properties={
 				"app_version": f"{random.randint(1, 3)}.{random.randint(0, 9)}.{random.randint(0, 9)}",
 			},
@@ -187,12 +202,7 @@ class SimplePulseSimulator:
 		app = random.choice(FRAPPE_APPS)
 		feature = random.choice(FEATURES)
 
-		capture(
-			event_name=f"{app}_{feature}",
-			site=site,
-			app=app,
-			interval="15m",
-		)
+		queue_event(f"{app}_{feature}", site, app, interval="15m")
 
 	def run_simulation(self):
 		"""
@@ -224,12 +234,14 @@ def run_scheduled_simulation():
 	if not SITE_LIST:
 		SITE_LIST = generate_site_list()
 
-	config = frappe._dict({
-		"enabled": False,
-		"active_sites": 8000,
-		"events_per_minute": 30,
-		"custom_event_chance": 0.3,
-	})
+	config = frappe._dict(
+		{
+			"enabled": False,
+			"active_sites": 8000,
+			"events_per_minute": 30,
+			"custom_event_chance": 0.3,
+		}
+	)
 
 	try:
 		script_doc = frappe.get_doc("Server Script", "pulse_simulation_config")

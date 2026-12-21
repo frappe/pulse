@@ -22,25 +22,18 @@ spec: event names and milestones are illustrative.
 
 ## Model
 
-The **identity subject is the team** (a Frappe Cloud account) — stable for the
-account's whole life, across its sites, apps, and members. `identify` and `alias`
-target the team, and funnels, activation, and retention are all computed on it.
+A Frappe site is **anonymous**: no event from it says which site, person or account it
+came from. Every event carries:
 
-Every event carries:
+- **`site`** — `site_…`, a random ID only the site can make. A guest's browser events say
+  `guest` instead, or anyone who knows a site's address could ask it for its ID.
+- **`user`** — `user_…`, a hash of the user keyed with the site's secret, or a client
+  `anon_…` for a guest. Treat it as valid only within one `site`.
 
-- **`team`** — the account. The identity. Stamped on every event from `fc_team`.
-- **`user`** — a non-identifying *operator* dimension: which actor generated the
-  event, pseudonymized per-site (`user_…`), or a client `anon_…` before signup.
-  Never joined across sites or stages — that's the team's job. Treat it as valid
-  only within a single `site` (`COUNT(DISTINCT user)` across sites counts
-  *human × site*, not humans).
+So you can count and build funnels per site and per user, and cannot tell who either is.
 
-Before an account exists a visitor is anonymous (`anon_…`); at signup the one
-identity link is made — `alias(anon → team)` — and from then on every event carries
-the team with no further stitching. Because the subject is the team, it doesn't
-matter which member (or which email) triggers a later `identify`, or that one
-session can act across teams: each event already carries its own `team`, and every
-`identify` converges on it.
+The **team** (a Frappe Cloud account) is known only to Frappe Cloud's own services, which
+send their events, `identify` and `alias` with it. A site sends none of the three.
 
 One distinction is worth stating up front: you **send events**, and you **derive**
 funnels, activation, and retention. The latter are not events; they are questions
@@ -115,11 +108,7 @@ from a browser. From here the team exists and rides on every later event.
 
 ### 3. The site
 
-`myerpnext.frappe.cloud`. At provisioning the team id is written into the site's
-config as `fc_team`, and the telemetry layer stamps it on every event — from both
-clients, with no lookup needed.
-
-Two clients send events: same shape, different vantage points.
+`myerpnext.frappe.cloud`. Two clients send events: same shape, different vantage points.
 
 - The **browser client** captures in-page actions. On desk and SPAs it reads its
   config from `boot.telemetry` rather than being constructed by hand.
@@ -128,24 +117,20 @@ Two clients send events: same shape, different vantage points.
 ```python
 import frappe
 
-# user (anonymized session user) and team (from site config) are filled in for you
+# site and user IDs are filled in for you
 frappe.utils.telemetry.capture(
     "document_created", "erpnext", properties={"doctype": "Sales Order"}
 )
 ```
 
-On a site, `user` is the site's own user, anonymized with a per-site salt — so the
-same human is a different `user_…` on each site, and `team` is what ties them
-together.
-
 ```
-site_created      user=user_7c1d   team=team_x   (server)
-document_created  user=user_7c1d   team=team_x   (server/browser)
-report_viewed     user=user_9a30   team=team_x
+site_created      site=site_91af…  user=user_7c1d…  (server)
+document_created  site=site_91af…  user=user_7c1d…  (server/browser)
+report_viewed     site=site_91af…  user=user_9a30…
 ```
 
-Different site users are different `user` ids under one `team`, so both per-user and
-per-account views fall out of the same events.
+Nothing joins these to the team of stage 2, so what a site does after signup is counted
+per site.
 
 ### 4. Activation and retention
 
@@ -154,9 +139,8 @@ Neither is sent — both are computed from the events above.
 - **Activation** is a milestone defined over events, e.g. "10+ documents across 3+
   doctypes in the first week." Instrumentation only emits the underlying events with
   enough properties; the definition lives in Insights and can change without code.
-- **Retention** groups accounts by signup cohort and checks for qualifying activity in
-  later periods, counted at the `team` level — the identity that persists across an
-  account's users and sites.
+- **Retention** groups sites by the week of their first event and checks for qualifying
+  activity in later periods.
 
 ## Configuration
 
@@ -164,21 +148,20 @@ Neither is sent — both are computed from the events above.
 | ------------- | ---------------- | --------------------------------------------------------------- |
 | site config   | `pulse_api_key`  | public, write-only ingest key                                   |
 | site config   | `pulse_host`     | ingest host (default `https://pulse.m.frappe.cloud`)            |
-| site config   | `fc_team`        | team id, written at provisioning; stamped on events             |
 | site config   | `anonymous_mode` | `cookieless` (default) or `client` — anonymous id strategy (§1) |
-| browser / SPA | `boot_config()`  | serves the client its host, key, site, user, team               |
+| browser / SPA | `boot_config()`  | serves the client its host, key, site and user IDs              |
 
 Telemetry stays off unless a key is set and telemetry is enabled; a disabled site
 hands the browser nothing.
 
 ## APIs
 
-| Call                                 | Side             | Does                                          |
-| ------------------------------------ | ---------------- | --------------------------------------------- |
-| `capture(event, app, properties, …)` | browser + server | record an event                               |
-| `identify(team, properties)`         | server only      | set/merge attributes on a team (the account)  |
-| `alias(previous_id, team)`           | server only      | record that an anonymous id belongs to a team |
-| `boot_config()`                      | server (guest)   | hand the browser its client config            |
+| Call                                 | From                   | Does                                          |
+| ------------------------------------ | ---------------------- | --------------------------------------------- |
+| `capture(event, app, properties, …)` | a site, browser/server | record an event                               |
+| `boot_config()`                      | a site's browser       | hand the browser its client config            |
+| `pulse.api.identify`                 | Frappe Cloud only      | set/merge attributes on a team (the account)  |
+| `pulse.api.alias`                    | Frappe Cloud only      | record that an anonymous id belongs to a team |
 
 `alias` only ever merges an **anonymous** id into a known one; it refuses to collapse
 two already-known identities.
@@ -195,12 +178,12 @@ Brief notes — the code docstrings carry the detail.
 - **Queue and retry.** Server events buffer in Redis and drain in batches with
   retry/backoff; the browser client batches and flushes on an interval and on page
   hide.
-- **Anonymization.** `user_…` is a per-site-salted SHA-256 of the user. Standard users
-  (Guest, Administrator) are never sent. By default (`anonymous_mode: "cookieless"`) the
-  anonymous `user` is derived at ingest from `daily_salt + site + ip + user_agent` — no
-  client id, no storage. The salt is global to the Pulse server and rotates daily, but
-  `site` is in the hash, so the same browser is still a distinct id per site and per day
-  (`pulse/anon.py`). Under the opt-out `client` mode a guest instead falls back to a
-  browser-minted `anon_…` id.
-- **Id namespaces.** `anon_…` (client-minted, per browser) · `user_…` (server, per
-  site) · `team_…` (account).
+- **Anonymization.** A site's `site_…` and `user_…` are HMAC-SHA-256 of a random secret
+  kept encrypted in its database. Standard users (Guest, Administrator) are never sent.
+  By default (`anonymous_mode: "cookieless"`) the anonymous `user` is derived at ingest
+  from `daily_salt + site + ip + user_agent` — no client id, no storage, and the IP is
+  never stored or logged by Pulse. The salt is global to the Pulse server and rotates
+  daily (`pulse/anon.py`). Under the opt-out `client` mode a guest instead falls back to
+  a browser-minted `anon_…` id.
+- **Id namespaces.** `site_…` and `user_…` (made by a site) · `anon_…` (a guest) · the
+  team id (Frappe Cloud).
