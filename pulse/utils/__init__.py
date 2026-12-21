@@ -11,7 +11,8 @@ def log_error():
 			try:
 				return func(*args, **kwargs)
 			except Exception as e:
-				traceback = frappe.as_unicode(frappe.get_traceback(with_context=True))
+				# no frame locals: they can hold events
+				traceback = frappe.as_unicode(frappe.get_traceback())
 				logger.error(
 					{
 						"function": f"{func.__module__}.{func.__qualname__}",

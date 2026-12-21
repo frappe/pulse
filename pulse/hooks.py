@@ -191,7 +191,7 @@ scheduler_events = {
 
 # Request Events
 # ----------------
-# before_request = ["pulse.utils.before_request"]
+before_request = ["pulse.api.forget_ip"]
 # after_request = ["pulse.utils.after_request"]
 
 # Job Events

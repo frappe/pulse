@@ -79,6 +79,12 @@ def _rotate_salt(day: str) -> str:
 		return salt
 
 
+def ip_digest() -> str:
+	"""Today's stand-in for the caller's IP, for a counter key that must not hold the address."""
+	ip = getattr(frappe.local, "request_ip", None) or ""
+	return hashlib.sha256(f"{daily_salt()}|{ip}".encode()).hexdigest()[:ANON_ID_LENGTH]
+
+
 def derive_anon_user(site: str | None) -> str:
 	"""Derive this request's cookieless ``user`` from salt + site + ip + ua.
 
