@@ -70,7 +70,8 @@ def record_events(events: list[dict]):
 		logger.error(
 			{
 				"message": "Failed to update the event catalog",
-				"error": frappe.get_traceback(with_context=True),
+				# no frame locals: they can hold the events
+				"error": frappe.get_traceback(),
 			}
 		)
 

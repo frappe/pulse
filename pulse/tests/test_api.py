@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import frappe
 from frappe.tests import IntegrationTestCase
+from frappe.utils import set_request
 from pymysql.constants import ER
 from pymysql.err import OperationalError
 
@@ -176,3 +177,51 @@ class IntegrationTestBulkIngest(IntegrationTestCase):
 			ingest(event_name="Not A Name", captured_at=str(frappe.utils.now_datetime()))
 
 		self.assertEqual(self._reported()["rejected"], 1)
+
+
+class IntegrationTestCallerPrivacy(IntegrationTestCase):
+	"""Neither the logs nor the rate limiter keep where a request came from."""
+
+	SITE = "site_0123456789abcdef"
+
+	def setUp(self):
+		super().setUp()
+		self.limit = frappe.db.get_single_value("Pulse Settings", "rate_limit")
+		frappe.db.set_single_value("Pulse Settings", "rate_limit", 1)
+		patch("pulse.api.check_auth", lambda: None).start()
+		patch("pulse.metrics.record_request", create=True).start()
+		self.logger = patch("pulse.api.logger").start()
+		frappe.cache.delete_keys("rl:pulse.api.")
+
+	def tearDown(self):
+		patch.stopall()
+		frappe.cache.delete_keys("rl:pulse.api.")
+		frappe.db.set_single_value("Pulse Settings", "rate_limit", self.limit)
+		frappe.local.request = frappe.local.request_ip = None
+		super().tearDown()
+
+	def _send(self, ip):
+		set_request(method="POST", path="/")
+		frappe.local.request_ip = ip
+		frappe.local.form_dict = frappe._dict(site=self.SITE)
+		# Rejected on its name, so that the request is logged.
+		event = {"event_name": "Not A Name", "site": self.SITE, "captured_at": "2026-01-01 00:00:00"}
+		return _bulk_ingest([event], browser_direct=False)
+
+	def test_logs_hold_no_ip_or_site(self):
+		self._send("203.0.113.7")
+
+		logged = str(self.logger.error.call_args_list)
+		self.assertIn("Rejected some events", logged)
+		self.assertNotIn("203.0.113.7", logged)
+		self.assertNotIn(self.SITE, logged)
+
+	def test_each_caller_of_a_site_has_its_own_limit_without_storing_its_ip(self):
+		self._send("203.0.113.7")
+		self._send("203.0.113.8")
+		with self.assertRaises(frappe.RateLimitExceededError):
+			self._send("203.0.113.7")
+
+		keys = str(frappe.cache.get_keys("rl:pulse.api."))
+		self.assertIn(self.SITE, keys)
+		self.assertNotIn("203.0.113", keys)

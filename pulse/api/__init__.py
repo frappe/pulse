@@ -1,10 +1,11 @@
 import time
+from functools import wraps
 
 import frappe
 from frappe.rate_limiter import rate_limit
 
 from pulse import metrics
-from pulse.anon import derive_anon_user
+from pulse.anon import derive_anon_user, ip_digest
 from pulse.logger import get_logger
 from pulse.pulse.doctype.pulse_event.pulse_event import StorageUnavailable, prepare_event, store_events
 
@@ -22,14 +23,35 @@ def has_app_permission():
 
 
 def get_rate_limit():
-	# Max ingest requests allowed per minute, per site (see `key="site"` below).
-	# Keyed on site rather than IP: many Frappe Cloud sites share one outbound IP,
-	# so a single shared IP bucket would throttle them all.
+	# Max requests allowed per minute for one counter (see `limit_requests`).
 	return frappe.get_single_value("Pulse Settings", "rate_limit") or 60
 
 
+def limit_requests(per_site: bool = True):
+	"""Rate limit by the caller, counted per site unless `per_site` is off.
+
+	Per site and caller, because many Frappe Cloud sites share one outbound IP and every
+	user of one site shares its ID. The caller goes into the counter's key as a digest of
+	its IP, never the address itself.
+	"""
+
+	def decorator(fn):
+		limited = rate_limit(key="rate_limit_key", limit=get_rate_limit, seconds=60, ip_based=False)(fn)
+
+		@wraps(fn)
+		def wrapper(*args, **kwargs):
+			sender = ip_digest()
+			site = frappe.form_dict.get("site")
+			frappe.form_dict["rate_limit_key"] = f"{site}:{sender}" if per_site else sender
+			return limited(*args, **kwargs)
+
+		return wrapper
+
+	return decorator
+
+
 @frappe.whitelist(allow_guest=True, methods=["POST"])
-@rate_limit(key="site", limit=get_rate_limit, seconds=60)
+@limit_requests()
 def ingest(event_name, captured_at, site=None, app=None, user=None, team=None, properties=None):
 	start = time.monotonic()
 	check_auth()
@@ -60,13 +82,7 @@ def ingest(event_name, captured_at, site=None, app=None, user=None, team=None, p
 		if isinstance(e, StorageUnavailable):
 			failed = True
 			stored = frappe._dict(retries=e.retries, insert_ms=e.insert_ms)
-		logger.error(
-			{
-				"request_ip": frappe.local.request_ip,
-				"event": {"event_name": event_name, "site": site, "app": app, "user": user},
-				"error": str(e),
-			}
-		)
+		logger.error({"event": {"event_name": event_name, "app": app}, "error": str(e)})
 		raise e
 	finally:
 		metrics.record_request(
@@ -99,7 +115,7 @@ def bulk_ingest(events, site=None):
 	return _bulk_ingest(events, browser_direct)
 
 
-@rate_limit(key="site", limit=get_rate_limit, seconds=60)
+@limit_requests()
 def _bulk_ingest(events, browser_direct):
 	"""Store a batch, reporting per-event rejections instead of failing the batch.
 
@@ -158,14 +174,7 @@ def _bulk_ingest(events, browser_direct):
 		)
 
 	if rejected:
-		logger.error(
-			{
-				"request_ip": frappe.local.request_ip,
-				"site": frappe.form_dict.get("site"),
-				"rejected": rejected,
-				"error": "Rejected some events",
-			}
-		)
+		logger.error({"rejected": rejected, "error": "Rejected some events"})
 
 	return {"accepted": accepted, "dropped": dropped, "rejected": rejected}
 
@@ -188,13 +197,13 @@ def _resolve_anonymous_users(events, browser_direct):
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
-@rate_limit(limit=get_rate_limit, seconds=60)
+@limit_requests(per_site=False)
 def anon_id(site=None):
 	"""Return this visitor's current-day cookieless id (for `getDistinctId()`).
 
 	The client can't compute it (the salt is server-side). It matches what the ingest
 	path derives for this visitor's events, so a forwarded `aid` stitches via `alias()`.
-	Rate-limited per IP (the real browser here) to cap enumeration of the derive oracle.
+	Rate-limited per caller (the real browser here) to cap enumeration of the derive oracle.
 	"""
 	check_auth()
 	return {"anon_id": derive_anon_user(site)}
@@ -206,13 +215,7 @@ def identify(team, properties=None):
 	try:
 		upsert_team(team, properties)
 	except Exception as e:
-		logger.error(
-			{
-				"request_ip": frappe.local.request_ip,
-				"identify": {"team": team},
-				"error": str(e),
-			}
-		)
+		logger.error({"identify": {"team": team}, "error": str(e)})
 		raise e
 
 
@@ -222,13 +225,7 @@ def alias(previous_id, team):
 	try:
 		upsert_alias(previous_id, team)
 	except Exception as e:
-		logger.error(
-			{
-				"request_ip": frappe.local.request_ip,
-				"alias": {"previous_id": previous_id, "team": team},
-				"error": str(e),
-			}
-		)
+		logger.error({"alias": {"previous_id": previous_id, "team": team}, "error": str(e)})
 		raise e
 
 
@@ -302,13 +299,7 @@ def upsert_alias(previous_id, team):
 
 
 def _refuse_merge(previous_id, team, reason):
-	logger.warning(
-		{
-			"request_ip": getattr(frappe.local, "request_ip", None),
-			"refused_merge": {"previous_id": previous_id, "team": team},
-			"reason": reason,
-		}
-	)
+	logger.warning({"refused_merge": {"previous_id": previous_id, "team": team}, "reason": reason})
 
 
 def check_auth():
@@ -322,19 +313,9 @@ def check_auth():
 	# X-Pulse-API-Key header.
 	req_api_key = frappe.request.headers.get("X-Pulse-API-Key") or frappe.form_dict.get("api_key")
 	if not req_api_key:
-		logger.error(
-			{
-				"request_ip": frappe.local.request_ip,
-				"error": "API key is missing",
-			}
-		)
+		logger.error({"error": "API key is missing"})
 		frappe.throw("API key is missing", frappe.PermissionError)
 
 	if req_api_key != api_key:
-		logger.error(
-			{
-				"request_ip": frappe.local.request_ip,
-				"error": "Invalid API key",
-			}
-		)
+		logger.error({"error": "Invalid API key"})
 		frappe.throw("Invalid API key", frappe.PermissionError)

@@ -200,7 +200,8 @@ def _insert_events(events):
 					"message": "Failed to store events",
 					"events": len(rows),
 					"retries": retries,
-					"error": frappe.get_traceback(with_context=True),
+					# no frame locals: they hold the rows being stored
+					"error": frappe.get_traceback(),
 				}
 			)
 			raise StorageUnavailable(retries=retries, insert_ms=insert_ms) from e
