@@ -25,8 +25,10 @@ spec: event names and milestones are illustrative.
 A Frappe site is **anonymous**: no event from it says which site, person or account it
 came from. Every event carries:
 
-- **`site`** — `site_…`, a random ID only the site can make. A guest's browser events say
-  `guest` instead, or anyone who knows a site's address could ask it for its ID.
+- **`site`** — `site_…`, a random ID only the site can make. A public website opts out
+  with the site config key `pulse_website_analytics` and sends its real name (stage 1):
+  its guests can read the site's name anyway. Any other site gives a guest no config at
+  all, or anyone who knows its address could ask for its ID.
 - **`user`** — `user_…`, a hash of the user keyed with the site's secret, or a client
   `anon_…` for a guest. Treat it as valid only within one `site`.
 
@@ -43,7 +45,10 @@ asked of the event history.
 
 ### 1. Product website
 
-`frappe.io`, `erpnext.com`, and the like. Visitors are anonymous.
+`frappe.io`, `erpnext.com`, and the like. Visitors are anonymous. A Frappe site that
+serves such a website sets `pulse_website_analytics` in its site config: it then sends its
+real name as `site`, for guests and signed-in users alike, and its guests get the browser
+config. Set it only on a public website; without it, a site's guests get no config.
 
 The browser client is loaded once and given a public, write-only key. By default it
 runs **cookieless** (the Plausible model): it writes **nothing** to the browser and
