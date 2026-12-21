@@ -7,6 +7,7 @@ import uuid
 from unittest.mock import patch
 
 import frappe
+from frappe.monitor import start as start_monitor
 from frappe.tests import IntegrationTestCase
 from frappe.utils import set_request
 from pymysql.constants import ER
@@ -215,6 +216,18 @@ class IntegrationTestCallerPrivacy(IntegrationTestCase):
 		self.assertIn("Rejected some events", logged)
 		self.assertNotIn("203.0.113.7", logged)
 		self.assertNotIn(self.SITE, logged)
+
+	def test_the_request_monitor_does_not_keep_the_ip(self):
+		self.addCleanup(delattr, frappe.local, "monitor")
+		set_request(method="POST", path="/")
+		frappe.local.request_ip = "203.0.113.7"
+		with patch.dict(frappe.conf, {"monitor": 1}):
+			start_monitor()
+		self.assertEqual(frappe.local.monitor.data.request.ip, "203.0.113.7")
+
+		self._send("203.0.113.7")
+
+		self.assertNotIn("203.0.113.7", str(frappe.local.monitor.data))
 
 	def test_each_caller_of_a_site_has_its_own_limit_without_storing_its_ip(self):
 		self._send("203.0.113.7")

@@ -27,6 +27,12 @@ def get_rate_limit():
 	return frappe.get_single_value("Pulse Settings", "rate_limit") or 60
 
 
+def forget_ip():
+	"""Take the caller's IP out of frappe's request monitor, which logs it."""
+	if (monitor := getattr(frappe.local, "monitor", None)) and monitor.data.request:
+		monitor.data.request.pop("ip", None)
+
+
 def limit_requests(per_site: bool = True):
 	"""Rate limit by the caller, counted per site unless `per_site` is off.
 
@@ -40,6 +46,7 @@ def limit_requests(per_site: bool = True):
 
 		@wraps(fn)
 		def wrapper(*args, **kwargs):
+			forget_ip()
 			sender = ip_digest()
 			site = frappe.form_dict.get("site")
 			frappe.form_dict["rate_limit_key"] = f"{site}:{sender}" if per_site else sender
