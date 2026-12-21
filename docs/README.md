@@ -29,6 +29,10 @@ came from. Every event carries:
   with the site config key `pulse_website_analytics` and sends its real name (stage 1):
   its guests can read the site's name anyway. Any other site gives a guest no config at
   all, or anyone who knows its address could ask for its ID.
+- **names** — a doctype, report, page, workspace, dashboard, app, onboarding or setup step
+  goes out only if a public app ships it, and as `custom` otherwise: a doctype named after a
+  company says whose site it is. An app's version goes with its name. The apps Frappe maintains
+  are public; a third-party public app opts in with `pulse_public_app = 1` in its hooks.
 - **`user`** — `user_…`, a hash of the user keyed with the site's secret, or a client
   `anon_…` for a guest. Treat it as valid only within one `site`.
 
@@ -48,7 +52,8 @@ asked of the event history.
 `frappe.io`, `erpnext.com`, and the like. Visitors are anonymous. A Frappe site that
 serves such a website sets `pulse_website_analytics` in its site config: it then sends its
 real name as `site`, for guests and signed-in users alike, and its guests get the browser
-config. Set it only on a public website; without it, a site's guests get no config.
+config. Set it only on a public website; without it, a site's guests get no config. Every event of
+such a site carries the name: the browser's, the server's and the app heartbeats.
 
 The browser client is loaded once and given a public, write-only key. By default it
 runs **cookieless** (the Plausible model): it writes **nothing** to the browser and
